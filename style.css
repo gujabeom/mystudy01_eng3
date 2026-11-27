@@ -311,3 +311,8 @@ code { font-size: 13px; background: var(--line); padding: 1px 5px; border-radius
 .say { border: 0; background: none; cursor: pointer; font-size: 15px; padding: 0 4px; margin-left: auto; }
 .passage mark { background: none; padding: 0; }
 .gloss { font-size: 12px; color: var(--muted); text-align: right; margin: -4px 0 12px; }
+.pre { color: var(--accent); font-weight: 700; margin-right: 2px; white-space: nowrap; }
+.pre.pre-ok { color: #fff; background: var(--good); border-radius: 6px; padding: 0 4px; }
+.blank.lab { min-width: 4.5em; text-align: center; font-weight: 700; color: var(--accent); }
+.pill.role-irrelevant { background: var(--bad); color: #fff; }
+.passage u, .anat u { text-decoration-thickness: 1.5px; }

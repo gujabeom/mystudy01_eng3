@@ -29,11 +29,23 @@
     .replace(/~~(.+?)~~/g, "<s>$1</s>")
     .replace(/\n/g, "<br>");
   // 지문 문장: 연결어 · 지시어 · 빈칸 표시 (꺼져 있을 때는 CSS 가 평범한 글자로 보이게 한다)
-  const fmtP = (s, fill) => fmt(s)
-    .replace(/\[\[(.+?)\]\]/g, `<span class="conn">$1</span>`)
-    .replace(/\{\{(.+?)\}\}/g, `<span class="ref">$1</span>`)
-    .replace(/\{_\}/g, fill ? `<span class="blank filled">${esc(fill)}</span>` : `<span class="blank">&nbsp;</span>`);
-  const plain = (s, fill) => String(s).replace(/\[\[|\]\]|\{\{|\}\}|\*\*|==/g, "").replace(/\{_\}/g, fill || "blank");
+  //   fill: 정답으로 채울 말 — 문자열(빈칸 {_}) 또는 [A, B] (요약문 {A} {B})
+  const fmtP = (s, fill) => {
+    const f = [].concat(fill || []);
+    return fmt(s)
+      .replace(/\[\[(.+?)\]\]/g, `<span class="conn">$1</span>`)
+      .replace(/\{\{(.+?)\}\}/g, `<span class="ref">$1</span>`)
+      .replace(/\{_\}/g, f[0] ? `<span class="blank filled">${esc(f[0])}</span>` : `<span class="blank">&nbsp;</span>`)
+      .replace(/\{([AB])\}/g, (m, k) => {
+        const v = f[k === "A" ? 0 : 1];
+        return v ? `<span class="blank filled">(${k}) ${esc(v)}</span>` : `<span class="blank lab">(${k})</span>`;
+      });
+  };
+  const plain = (s, fill) => {
+    const f = [].concat(fill || []);
+    return String(s).replace(/\[\[|\]\]|\{\{|\}\}|\*\*|==|__/g, "").replace(/\{_\}/g, f[0] || "blank")
+      .replace(/\{([AB])\}/g, (m, k) => f[k === "A" ? 0 : 1] || "blank");
+  };
   const CIRCLED = ["①", "②", "③", "④", "⑤"];
   const feat = (k) => ((window.SITE_CONFIG || {}).features || {})[k] !== false;
 
@@ -53,10 +65,19 @@
   async function loadType(id) {
     if (bundle) {
       if (!bundle.types[id]) throw new Error(`유형 없음: ${id}`);
-      return bundle.types[id];
+      return resolveShared(bundle.types[id]);
     }
-    if (!typeCache.has(id)) typeCache.set(id, await getJSON(`data/types/${encodeURIComponent(id)}.json`));
+    if (!typeCache.has(id)) typeCache.set(id, resolveShared(await getJSON(`data/types/${encodeURIComponent(id)}.json`)));
     return typeCache.get(id);
+  }
+  // 장문처럼 한 지문에 문제가 여럿이면 두 번째 문제부터 "partsFrom": 첫 문제 id 로 지문을 함께 쓴다
+  function resolveShared(tp) {
+    for (const p of tp.passages || []) {
+      if (!p.partsFrom || p.parts) continue;
+      const src = tp.passages.find((x) => x.id === p.partsFrom);
+      if (src) { p.parts = src.parts; if (!p.gloss) p.gloss = src.gloss; }
+    }
+    return tp;
   }
   async function allPassages() {
     const idx = await loadIndex();
@@ -222,7 +243,7 @@
         ${st.n ? `<span class="muted small">푼 지문 ${st.n}개 · 정답률 ${Math.round((st.ok / st.n) * 100)}%</span>` : `<span class="muted small">아직 푼 지문이 없습니다. 유형을 골라 '풀이 공식'부터 읽어 보세요.</span>`}
         ${st.wrong ? `<a class="btn ghost small" href="#/wrong">틀린 지문 ${st.wrong}개 다시 보기</a>` : ""}
       </div>
-      ${idx.types.some((t) => t.status === "ready") ? `<div class="group-title">지금 풀 수 있는 유형</div>
+      ${idx.types.some((t) => t.status === "ready") && idx.types.some((t) => t.status !== "ready") ? `<div class="group-title">지금 풀 수 있는 유형</div>
         <div class="cat-list">${idx.types.filter((t) => t.status === "ready").map(typeRow).join("")}</div>` : ""}
       ${groups.map((g) => `<div class="group-title">${esc(g.name)}</div>
         <div class="cat-list">${g.items.map(typeRow).join("")}</div>`).join("")}`;
@@ -275,20 +296,24 @@
   let timer = null;
   const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   function partsHtml(p, opts = {}) {
-    const fill = opts.fill ? p.choices[p.answer].t : "";
+    const ans = p.choices[p.answer];
+    const fill = opts.fill ? (ans.fill || ans.t) : "";
+    // 번호 붙은 문장(무관한 문장 ①~⑤) · 삽입 위치 ( ① ) 표시. 정답 확인 뒤 정답 자리는 초록색
+    const pre = (s) => (s.pre ? `<b class="pre ${opts.fill && s.pre.includes(CIRCLED[p.answer]) ? "pre-ok" : ""}">${esc(s.pre)}</b> ` : "");
+    const isGiven = (part) => (/^주어진/.test(part.label || "") ? "given" : "");
     const parts = opts.ordered && p.order ? [p.parts[0], ...p.order.map((l) => p.parts.find((x) => x.label === l))] : p.parts;
     let n = 0;
     return parts.map((part) => {
       const label = part.label ? `<div class="part-label">${esc(part.label)}</div>` : "";
       if (!opts.anat) {
-        return `<div class="part ${part.label === "주어진 글" ? "given" : ""}">${label}<p class="en">${part.sents.map((s) => fmtP(s.en, fill)).join(" ")}</p></div>`;
+        return `<div class="part ${isGiven(part)}">${label}<p class="en">${part.sents.map((s) => pre(s) + fmtP(s.en, fill)).join(" ")}</p></div>`;
       }
-      return `<div class="part ${part.label === "주어진 글" ? "given" : ""}">${label}${part.sents.map((s) => {
+      return `<div class="part ${isGiven(part)}">${label}${part.sents.map((s) => {
         n += 1;
         const role = ROLE_LABEL[s.role];
         return `<div class="sent ${s.role === "topic" ? "is-topic" : ""}">
           <div class="sent-head"><span class="sn">${n}</span>${role ? `<span class="pill role-${esc(s.role)}">${role}</span>` : ""}${sayBtn(plain(s.en, fill))}</div>
-          <div class="en sent-en">${fmtP(s.en, fill)}</div>
+          <div class="en sent-en">${pre(s)}${fmtP(s.en, fill)}</div>
           ${s.dj?.length ? `<div class="dj">${s.dj.map(([e, k]) => `<span class="dj-c"><span class="en">${fmtP(e, fill)}</span><small>${fmt(k)}</small></span>`).join(`<span class="dj-sl">/</span>`)}</div>` : ""}
           <div class="sent-ko">${fmt(s.ko)}</div>
           ${s.note ? `<div class="sent-note">💬 ${fmt(s.note)}</div>` : ""}
@@ -296,7 +321,7 @@
       }).join("")}</div>`;
     }).join("");
   }
-  const ROLE_LABEL = { topic: "주제문", intro: "도입", support: "뒷받침", example: "예시", contrast: "반전", conclusion: "결론", given: "주어진 글" };
+  const ROLE_LABEL = { topic: "주제문", intro: "도입", support: "뒷받침", example: "예시", contrast: "반전", conclusion: "결론", given: "주어진 글", irrelevant: "무관한 문장" };
   const TAG_HELP = {
     "반대": "본문과 정반대 방향",
     "언급 없음": "본문에 근거가 없다",
@@ -306,6 +331,10 @@
     "상식 함정": "상식으로는 맞지만 이 글의 내용이 아니다",
     "연결 끊김": "지시어·연결어가 이어지지 않는다",
     "순서 뒤바뀜": "내용은 맞지만 앞뒤 순서가 거꾸로다",
+    "흐름 맞음": "이 문장(자리)은 글의 흐름과 맞게 이어진다",
+    "어법 맞음": "이 밑줄은 어법상 맞다",
+    "쓰임 맞음": "이 낱말은 문맥에 맞게 쓰였다",
+    "본문 일치": "본문 내용과 일치한다 (그래서 '일치하지 않는 것'의 답이 아니다)",
   };
 
   async function renderPassage(pid) {
@@ -327,7 +356,7 @@
         <div class="q-text">${fmt(p.q)}</div>
         <div class="passage" id="psg">${partsHtml(p)}</div>
         ${p.gloss?.length ? `<div class="gloss">${p.gloss.map((g) => `* ${esc(g)}`).join("<br>")}</div>` : ""}
-        <div class="choices" id="choices">${p.choices.map((c, i) => `<button type="button" data-i="${i}"><span class="cn">${CIRCLED[i]}</span><span class="en">${fmt(c.t)}</span></button>`).join("")}</div>
+        <div class="choices" id="choices">${p.choices.map((c, i) => `<button type="button" data-i="${i}"><span class="cn">${CIRCLED[i]}</span><span class="en">${fmt(c.t.replace(/^[①-⑤]\s*/, ""))}</span></button>`).join("")}</div>
         <div class="q-actions"><button type="button" class="linkish" id="giveUp">모르겠어요 — 해설 보기</button></div>
       </div>
       <div id="after"></div>`;
