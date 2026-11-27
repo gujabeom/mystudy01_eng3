@@ -70,6 +70,11 @@
     if (!typeCache.has(id)) typeCache.set(id, resolveShared(await getJSON(`data/types/${encodeURIComponent(id)}.json`)));
     return typeCache.get(id);
   }
+  let study = null;
+  async function loadStudy() {
+    if (!study) study = bundle ? (bundle.study || { units: [] }) : await getJSON("data/study.json").catch(() => ({ units: [] }));
+    return study;
+  }
   // 장문처럼 한 지문에 문제가 여럿이면 두 번째 문제부터 "partsFrom": 첫 문제 id 로 지문을 함께 쓴다
   function resolveShared(tp) {
     for (const p of tp.passages || []) {
@@ -234,11 +239,15 @@
       g.items.push(t);
     }
     const st = stats();
+    const sd = await loadStudy();
     view.innerHTML = `
       <section class="hero">
         <h2 style="margin:0">수능 독해 노트</h2>
-        <p class="muted small">유형별 풀이 공식 → 기출 지문 풀기 → 오답 근거 · 지문 해부로 확인</p>
+        <p class="muted small">1단계 독해 원리 → 2단계 유형별 풀이 공식 → 3단계 기출 실전 (오답 근거 · 지문 해부)</p>
       </section>
+      ${sd.units?.length ? `<div class="group-title">1단계 · 독해 원리 스터디</div>
+        <div class="cat-list">${sd.units.map(unitRow).join("")}</div>
+        <div class="group-title" style="margin-top:28px">2·3단계 · 유형별 풀이 공식 + 기출 실전</div>` : ""}
       <div class="home-actions">
         ${st.n ? `<span class="muted small">푼 지문 ${st.n}개 · 정답률 ${Math.round((st.ok / st.n) * 100)}%</span>` : `<span class="muted small">아직 푼 지문이 없습니다. 유형을 골라 '풀이 공식'부터 읽어 보세요.</span>`}
         ${st.wrong ? `<a class="btn ghost small" href="#/wrong">틀린 지문 ${st.wrong}개 다시 보기</a>` : ""}
@@ -247,6 +256,98 @@
         <div class="cat-list">${idx.types.filter((t) => t.status === "ready").map(typeRow).join("")}</div>` : ""}
       ${groups.map((g) => `<div class="group-title">${esc(g.name)}</div>
         <div class="cat-list">${g.items.map(typeRow).join("")}</div>`).join("")}`;
+  }
+  function unitRow(u) {
+    const n = (u.quiz || []).length;
+    const done = (u.quiz || []).filter((q) => studyLog.get(q.id)).length;
+    const pct = n ? Math.round((done / n) * 100) : 0;
+    return `<a class="cat unit" href="#/u/${esc(u.id)}">
+      <div class="cat-head"><span class="cat-title"><span class="unit-no">${esc(u.no)}</span>${esc(u.title)}</span></div>
+      <div class="cat-sub">${esc(u.subtitle || "")}</div>
+      <div class="bar"><span style="width:${pct}%"></span></div>
+      <div class="cat-sub">원리 ${(u.sections || []).length} · 확인 문제 ${done}/${n} · 기출 연결 ${(u.links || []).length}</div></a>`;
+  }
+  // ---------- 1단계: 독해 원리 단원 ----------
+  const STUDY_STORE = "eng3.study.v1";   // { 문제id: { ok } }
+  const studyLog = (() => {
+    let d = {};
+    try { d = JSON.parse(store.get(STUDY_STORE) || "{}") || {}; } catch { d = {}; }
+    return { get: (id) => d[id], put(id, ok) { d[id] = { ok }; store.set(STUDY_STORE, JSON.stringify(d)); } };
+  })();
+  const UTABS = [{ id: "learn", label: "원리" }, { id: "notes", label: "핵심노트" }, { id: "quiz", label: "확인 문제" }, { id: "practice", label: "기출로 연습" }];
+  function exampleHtml(x) {
+    return `<li class="ux">
+      ${x.label ? `<div class="nlabel">${fmt(x.label)}</div>` : ""}
+      ${x.en ? `<div class="en ux-en">${fmtP(x.en)}</div>` : ""}
+      ${x.dj?.length ? `<div class="dj">${x.dj.map(([e, k]) => `<span class="dj-c"><span class="en">${fmtP(e)}</span><small>${fmt(k)}</small></span>`).join(`<span class="dj-sl">/</span>`)}</div>` : ""}
+      ${x.ko ? `<div class="sent-ko">${fmt(x.ko)}</div>` : ""}
+      ${x.note ? `<div class="sent-note">💬 ${fmt(x.note)}</div>` : ""}
+      ${x.ref ? `<a class="ux-src small" href="#/p/${esc(x.ref)}">${esc(sourceOf(x.ref))} 풀어 보기 →</a>` : ""}
+    </li>`;
+  }
+  const sourceOf = (pid) => (nextCache.find((p) => p.id === pid) || {}).source || pid;
+  async function renderUnit(id, tab) {
+    const sd = await loadStudy();
+    const i = sd.units.findIndex((u) => u.id === id);
+    const u = sd.units[i];
+    if (!u) throw new Error(`단원 없음: ${id}`);
+    view.innerHTML = `
+      <a class="crumb" href="#/">← 전체</a>
+      <div class="cat-top"><h2><span class="unit-no">${esc(u.no)}</span>${esc(u.title)}</h2><div class="muted small">${esc(u.subtitle || "")}</div></div>
+      <div class="tabs" role="tablist">${UTABS.map((t) => `<button role="tab" aria-selected="${t.id === tab}" data-tab="${t.id}">${t.label}</button>`).join("")}</div>
+      <div id="tabBody"></div>`;
+    view.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
+      history.replaceState(null, "", `#/u/${id}/${b.dataset.tab}`);
+      renderUnit(id, b.dataset.tab);
+    }));
+    const body = $("#tabBody");
+    const next = sd.units[i + 1];
+    const nextBtn = (t) => `<a class="btn" style="width:100%;margin-top:8px" href="#/u/${esc(id)}/${t[0]}">${t[1]} →</a>`;
+    if (tab === "learn") {
+      body.innerHTML = (u.intro ? `<p class="small muted" style="margin:12px 0 0">${fmt(u.intro)}</p>` : "")
+        + (u.sections || []).map((sct, k) => `<article class="card sec">
+          <div class="note-head"><span class="pill">원리 ${k + 1}</span></div>
+          <h3>${fmt(sct.heading)}</h3>
+          <div class="body">${[].concat(sct.body || []).map((t) => `<p>${fmt(t)}</p>`).join("")}</div>
+          ${sct.examples?.length ? `<div class="nlabel" style="margin-top:12px">기출에서 확인</div><ul class="ux-list anat marks show-ko show-notes">${sct.examples.map(exampleHtml).join("")}</ul>` : ""}
+          ${sct.tip ? `<div class="tip">${fmt(sct.tip)}</div>` : ""}
+          ${rateBar(u.id, sct.id)}
+        </article>`).join("") + nextBtn(["notes", "핵심노트로"]);
+    } else if (tab === "notes") {
+      body.innerHTML = (u.notes || []).map((n, k) => noteCard(n, k, u.id)).join("").replace(/풀이 공식 (\d)/g, "핵심노트 $1") + nextBtn(["quiz", "확인 문제 풀기"]);
+    } else if (tab === "quiz") {
+      body.innerHTML = (u.quiz || []).map((q, k) => `<div class="card uq" data-q="${esc(q.id)}">
+          <div class="q-meta"><span class="pill">확인 ${k + 1}</span>${studyLog.get(q.id) ? `<span class="pill ${studyLog.get(q.id).ok ? "good" : "bad"}">${studyLog.get(q.id).ok ? "맞음" : "틀림"}</span>` : ""}</div>
+          <div class="q-text">${fmt(q.q)}</div>
+          ${q.text ? `<div class="passage"><p class="en">${fmtP(q.text)}</p>${q.ref ? `<div class="gloss">${esc(sourceOf(q.ref))}</div>` : ""}</div>` : ""}
+          <div class="choices">${q.choices.map((c, j) => `<button type="button" data-j="${j}"><span class="cn">${CIRCLED[j]}</span><span>${fmt(c)}</span></button>`).join("")}</div>
+          <div class="explain" hidden></div>
+        </div>`).join("") + nextBtn(["practice", "기출로 연습하기"]);
+      body.querySelectorAll(".uq").forEach((card) => {
+        const q = u.quiz.find((x) => x.id === card.dataset.q);
+        card.querySelectorAll(".choices button").forEach((b) => b.addEventListener("click", () => {
+          const j = Number(b.dataset.j);
+          const ok = j === q.answer;
+          card.querySelectorAll(".choices button").forEach((x) => {
+            x.disabled = true;
+            if (Number(x.dataset.j) === q.answer) x.classList.add("correct");
+            else if (x === b) x.classList.add("picked-wrong");
+          });
+          const ex = card.querySelector(".explain");
+          ex.hidden = false;
+          ex.innerHTML = `<div class="verdict ${ok ? "ok" : "no"}">${ok ? "정답!" : `오답 — 정답은 ${CIRCLED[q.answer]}`}</div>${[].concat(q.explain).map((t) => `<p>${fmt(t)}</p>`).join("")}`;
+          studyLog.put(q.id, ok);
+          sendRating(u.id, q.id, "풀이", `${ok ? "정답" : "오답"}:${j + 1}`);
+        }, { once: true }));
+      });
+    } else {
+      body.innerHTML = `<p class="small muted" style="margin:12px 0 0">이 단원의 원리가 결정적으로 쓰이는 기출입니다. 풀고 나서 '지문 해부'에서 원리가 쓰인 문장을 확인하세요.</p>
+        <div class="plist">${(u.links || []).map((l) => {
+          const p = nextCache.find((x) => x.id === l.id);
+          return p ? `${passageRow(p)}${l.why ? `<div class="small muted link-why">↳ ${fmt(l.why)}</div>` : ""}` : "";
+        }).join("")}</div>
+        ${next ? `<a class="btn" style="width:100%;margin-top:16px" href="#/u/${esc(next.id)}">다음 단원: ${esc(next.title)} →</a>` : `<a class="btn" style="width:100%;margin-top:16px" href="#/">2단계 유형별 풀이 공식으로 →</a>`}`;
+    }
   }
   function typeRow(t) {
     const c = t.counts || {};
@@ -537,7 +638,8 @@
       const w = stats().wrong;
       $("#wrongCount").textContent = w || "";
       $("#wrongCount").hidden = !w;
-      if (parts[0] === "t" && parts[1]) await renderType(parts[1], TABS.some((t) => t.id === parts[2]) ? parts[2] : "notes");
+      if (parts[0] === "u" && parts[1]) await renderUnit(parts[1], UTABS.some((t) => t.id === parts[2]) ? parts[2] : "learn");
+      else if (parts[0] === "t" && parts[1]) await renderType(parts[1], TABS.some((t) => t.id === parts[2]) ? parts[2] : "notes");
       else if (parts[0] === "p" && parts[1]) await renderPassage(parts[1]);
       else if (parts[0] === "wrong") await renderWrong();
       else if (parts[0] === "ask") renderAsk(new URLSearchParams(qs || ""));
@@ -551,6 +653,7 @@
   function start() {
     window.SITE_CONFIG = bundle ? bundle.config : window.SITE_CONFIG;
     nextCache = [];
+    study = null;
     $("#lock").hidden = true;
     $("#app").hidden = false;
     $("#lockBtn").hidden = !enc;
